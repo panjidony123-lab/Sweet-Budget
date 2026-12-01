@@ -4,7 +4,7 @@
    ========================================================================== */
 'use strict';
 (() => {
-  const VERSION = '1.2.1';
+  const VERSION = '1.2.3';
   const API_RE = /^https:\/\/script\.google\.com\/(a\/macros\/[^/]+|macros)\/s\/[\w-]+\/exec$/;
   const DEMO = /[?&#]demo\b/.test(location.search + location.hash) || document.documentElement.dataset.demo === '1';
   const NS = DEMO ? 'hsbdemo.' : 'hsb.';
@@ -75,6 +75,8 @@
   if (cached && S.cfg) { S.meta = cached.meta; S.txs = cached.transactions || []; S.cacheAt = cached.at || 0; }
   const savePrefs = () => store.set('prefs', S.prefs);
   const saveOutbox = () => store.set('outbox', S.outbox);
+  // 1.2.2: savings start bank-free; forget the bank remembered from earlier savings
+  if (!S.prefs.v122) { S.prefs.lastAcc = Object.assign({}, S.prefs.lastAcc); delete S.prefs.lastAcc.savings; S.prefs.v122 = 1; savePrefs(); }
 
   const TYPE = {
     expense: { label: 'Pengeluaran', sign: -1, color: 'var(--out)' },
@@ -545,8 +547,8 @@
     view.onclick = e => {
       const g = e.target.closest('[data-go]'); if (g) return go(g.dataset.go);
       const tx = e.target.closest('[data-tx]'); if (tx) return openDetail(tx.dataset.tx);
-      const card = e.target.closest('[data-card]'); if (card) return openAccount(card.dataset.card);
-      const goal = e.target.closest('[data-goal]'); if (goal) return openGoal(goal.dataset.goal);
+      const card = e.target.closest('[data-card]'); if (card) return openAccount(card.dataset.card, card);
+      const goal = e.target.closest('[data-goal]'); if (goal) return openGoal(goal.dataset.goal, goal);
       if (e.target.closest('[data-add]')) openForm();
     };
   }
@@ -713,66 +715,215 @@
   }
   const swatchesHtml = cur => `<div class="field-label">Warna kartu</div><div class="swatches" role="group" aria-label="Warna kartu">${FINISHES.map(([id, label]) =>
     `<button class="sw f-${id}" data-fin="${id}" aria-pressed="${cur === id}" aria-label="${label}" title="${label}"></button>`).join('')}</div>`;
-  // colour picker inside a detail sheet: saves per phone, repaints the big card and the home screen
-  function bindSwatches(sh, key, redraw) {
+  const kvRow = (k, v) => `<div class="kv"><span>${k}</span><span class="num">${v}</span></div>`;
+
+  /* A "deck" is the detail sheet for a card: the card flies in from the wallet, swipes to its neighbours,
+     and flies back into the wallet when the sheet closes. Accounts and savings goals each have one. */
+  const DECKS = {
+    acc: {
+      keys: () => accs().map(a => a.name),
+      sel: k => `.wallet [data-card="${CSS.escape(k)}"]`,
+      title: k => k,
+      pref: k => k,
+      finish: k => finishOf(k),
+      card: k => cardHtml(balances().find(x => x.name === k), 'div'),
+      body(k) {
+        const a = balances().find(x => x.name === k);
+        const own = allTx().filter(t => t.account === k && !t.failed).sort(byRecent);
+        const fl = flowOf(own.filter(t => inRange(t, periodRange({ kind: 'month' }))), a.currency);
+        return `${swatchesHtml(finishOf(k))}
+          <div class="flow">
+            <div><span class="k">Masuk bulan ini</span><b class="num in">${money(fl.inn, a.currency)}</b></div>
+            <div><span class="k">Keluar bulan ini</span><b class="num">${money(fl.out, a.currency)}</b></div>
+          </div>
+          <div class="field-label">Transaksi terakhir</div>
+          ${own.length ? `<div class="box">${own.slice(0, 8).map(txRow).join('')}</div>` : `<p class="small muted">Belum ada transaksi di rekening ini.</p>`}`;
+      },
+      foot: k => `<div class="two"><button class="btn" data-act="hist">Lihat riwayat</button><button class="btn primary" data-act="add">Catat di ${esc(k)}</button></div>`,
+      act(k, a) {
+        if (a === 'hist') { Object.assign(S.hist, { acc: k, cat: '', type: 'all', q: '', limit: 60 }); closeSheet(); setTimeout(() => go('history'), 380); }
+        if (a === 'add') { closeSheet(); setTimeout(() => openForm(null, { account: k }), 380); }
+      },
+    },
+    goal: {
+      keys: () => goalsData().map(g => g.category),
+      sel: k => `.wallet [data-goal="${CSS.escape(k)}"]`,
+      title: k => (goalsData().find(g => g.category === k) || {}).name || k,
+      pref: k => 'goal:' + k,
+      finish: k => (goalsData().find(g => g.category === k) || {}).finish,
+      card: k => goalCardHtml(goalsData().find(g => g.category === k), 'div'),
+      body(k) {
+        const g = goalsData().find(x => x.category === k);
+        const month = g.txs.filter(t => inRange(t, periodRange({ kind: 'month' }))).reduce((s, t) => s + conv(t, 'IDR'), 0);
+        const left = g.target ? g.target - g.saved : null;
+        const list = g.txs.slice().sort(byRecent);
+        return `${swatchesHtml(g.finish)}
+          <div class="flow">
+            <div><span class="k">Ditabung bulan ini</span><b class="num ${month > 0 ? 'in' : ''}">${money(month, 'IDR', { sign: true })}</b></div>
+            <div><span class="k">${left == null ? 'Target' : left > 0 ? 'Kurang lagi' : 'Lebih dari target'}</span><b class="num">${left == null ? 'Belum diatur' : money(Math.abs(left), 'IDR')}</b></div>
+          </div>
+          <div style="margin-top:10px">
+            ${g.target ? kvRow('Target', money(g.target, 'IDR')) : ''}
+            ${g.before ? kvRow('Sudah ada sebelumnya', money(g.before, 'IDR')) : ''}
+            ${kvRow('Kategori di sheet', esc(g.category))}
+          </div>
+          ${g.target ? '' : '<p class="small muted" style="margin:12px 2px 0">Isi <b>Target</b> untuk tabungan ini di tab Setup, lalu muat ulang data supaya progresnya terlihat.</p>'}
+          <div class="field-label">Riwayat tabungan</div>
+          ${list.length ? `<div class="box">${list.slice(0, 10).map(t => txRow(t, 'goal')).join('')}</div>` : '<p class="small muted">Belum ada transaksi untuk tabungan ini.</p>'}`;
+      },
+      foot: () => `<div class="two"><button class="btn" data-act="out">Ambil</button><button class="btn primary" data-act="in">Tambah tabungan</button></div>`,
+      act(k, a) {
+        if (a !== 'in' && a !== 'out') return;
+        closeSheet(); setTimeout(() => openForm(null, { kind: 'savings', category: k, withdraw: a === 'out' }), 380);
+      },
+    },
+  };
+  const calmMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const EASE = 'cubic-bezier(.2, .8, .2, 1)';
+
+  // copy of a card that flies between two rectangles above everything else
+  function flyCard(srcEl, from, to, opts = {}) {
+    const g = srcEl.cloneNode(true);
+    g.removeAttribute('data-card'); g.removeAttribute('data-goal'); g.setAttribute('aria-hidden', 'true');
+    g.classList.add('card-ghost'); g.classList.remove('leaving');
+    // the source is hidden while the copy flies, so the copy must not inherit that
+    Object.assign(g.style, { left: from.left + 'px', top: from.top + 'px', width: from.width + 'px', height: from.height + 'px',
+      visibility: 'visible', opacity: '1', transform: '' });
+    document.body.append(g);
+    const peek = $('.card-peek', g);
+    if (peek) peek.style.opacity = opts.peekFrom != null ? opts.peekFrom : 1;
+    const dur = opts.duration || 480;
+    const geo = g.animate([
+      { left: from.left + 'px', top: from.top + 'px', width: from.width + 'px', height: from.height + 'px' },
+      { left: to.left + 'px', top: to.top + 'px', width: to.width + 'px', height: to.height + 'px' },
+    ], { duration: dur, easing: EASE, fill: 'forwards' });
+    // a small lift and tilt in the middle of the flight, like picking a card out of a wallet
+    const rest = 'inset 0 0 0 1px rgba(255,255,255,.14), 0 22px 34px -26px rgba(6,8,18,.7)';
+    const lifted = 'inset 0 0 0 1px rgba(255,255,255,.14), 0 44px 60px -26px rgba(6,8,18,.6)';
+    g.animate([
+      { transform: 'none', boxShadow: rest },
+      { transform: `scale(1.045) rotate(${opts.tilt || -1.6}deg)`, boxShadow: lifted, offset: 0.4 },
+      { transform: 'none', boxShadow: rest },
+    ], { duration: dur, easing: 'ease-in-out' });
+    if (peek) peek.animate([{ opacity: peek.style.opacity }, { opacity: opts.peekTo != null ? opts.peekTo : 0 }], { duration: dur * 0.6, fill: 'forwards' });
+    return geo.finished.then(() => g.remove(), () => g.remove());
+  }
+  const onScreen = r => r.bottom > 0 && r.top < innerHeight && r.width > 0;
+
+  function openDeck(type, key, fromEl) {
+    const D = DECKS[type];
+    let keys = D.keys(); let idx = keys.indexOf(key);
+    if (idx < 0) return;
+    const sh = openSheet(D.title(key), `
+      <div class="deck">
+        <div class="card-slot"></div>
+        ${keys.length > 1 ? `<div class="deck-dots" role="group" aria-label="Pilih kartu">${keys.map((k, i) => `<button data-dot="${i}" aria-label="${esc(D.title(k))}"></button>`).join('')}</div>` : ''}
+      </div>
+      <div class="deck-body"></div>`, '<div class="deck-foot"></div>');
+    sh.classList.add('deck-sheet');
+    const slot = $('.card-slot', sh), body = $('.deck-body', sh), foot = $('.deck-foot', sh), h3 = $('.sheet-head h3', sh);
+    let busy = false;
+
+    function paint(dir) {
+      key = keys[idx];
+      h3.textContent = D.title(key); sh.setAttribute('aria-label', D.title(key));
+      $$('[data-dot]', sh).forEach((d, i) => d.setAttribute('aria-current', i === idx ? 'true' : 'false'));
+      body.innerHTML = D.body(key); foot.innerHTML = D.foot(key);
+      const old = slot.firstElementChild;
+      slot.insertAdjacentHTML('beforeend', D.card(key));
+      const neu = slot.lastElementChild;
+      if (!old) return;
+      if (!dir || calmMotion()) { old.remove(); return; }
+      // the old card slides off one side while the next one comes in from the other
+      busy = true;
+      const start = old.style.transform || 'none';
+      old.classList.add('leaving');
+      const out = old.animate([{ transform: start, opacity: 1 }, { transform: `translateX(${-dir * 112}%) rotate(${-dir * 7}deg)`, opacity: 0.5 }],
+        { duration: 380, easing: EASE, fill: 'forwards' });
+      neu.animate([{ transform: `translateX(${dir * 112}%) rotate(${dir * 7}deg)` }, { transform: 'none' }], { duration: 420, easing: EASE });
+      body.animate([{ opacity: 0, transform: `translateX(${dir * 18}px)` }, { opacity: 1, transform: 'none' }], { duration: 320, easing: EASE });
+      out.finished.then(() => { old.remove(); busy = false; }, () => { old.remove(); busy = false; });
+    }
+    function step(to) {
+      if (busy || to === idx || to < 0 || to >= keys.length) return false;
+      const dir = to > idx ? 1 : -1; idx = to; paint(dir); return true;
+    }
+    paint(0);
+
+    // fly in from the wallet
+    const landing = slot.firstElementChild;
+    if (fromEl && !calmMotion()) {
+      const from = fromEl.getBoundingClientRect();
+      const r = landing.getBoundingClientRect();
+      const shift = new DOMMatrixReadOnly(getComputedStyle(sh).transform).m42;
+      const to = { left: r.left, top: r.top - shift, width: r.width, height: r.height };
+      if (onScreen(from)) {
+        landing.style.opacity = '0'; fromEl.style.visibility = 'hidden';
+        const wasFront = !fromEl.nextElementSibling;
+        flyCard(fromEl, from, to, { peekFrom: wasFront ? 0 : 1, peekTo: 0 }).then(() => {
+          landing.style.opacity = ''; fromEl.style.visibility = '';
+        });
+      }
+    }
+
+    // fly back into the wallet when the sheet closes
+    sheets[sheets.length - 1].beforeClose = () => {
+      const card = slot.lastElementChild; const target = $(D.sel(key));
+      if (!card || !target || calmMotion()) return;
+      const from = card.getBoundingClientRect(), to = target.getBoundingClientRect();
+      if (!onScreen(from) || !onScreen(to)) return;
+      card.style.opacity = '0'; target.style.visibility = 'hidden';
+      const front = !target.nextElementSibling;
+      flyCard(card, from, to, { duration: 420, tilt: 1.4, peekFrom: 0, peekTo: front ? 0 : 1 }).then(() => { target.style.visibility = ''; });
+    };
+
     sh.addEventListener('click', e => {
-      const sw = e.target.closest('[data-fin]'); if (!sw) return;
-      S.prefs.cards = Object.assign({}, S.prefs.cards, { [key]: sw.dataset.fin }); savePrefs();
-      $('.card-slot', sh).innerHTML = redraw();
-      $$('[data-fin]', sh).forEach(b => b.setAttribute('aria-pressed', b === sw));
-      renderMain();
+      const sw = e.target.closest('[data-fin]');
+      if (sw) {
+        S.prefs.cards = Object.assign({}, S.prefs.cards, { [D.pref(key)]: sw.dataset.fin }); savePrefs();
+        slot.innerHTML = D.card(key);
+        $$('[data-fin]', sh).forEach(b => b.setAttribute('aria-pressed', b === sw));
+        renderMain();
+        return;
+      }
+      const dot = e.target.closest('[data-dot]'); if (dot) return step(+dot.dataset.dot);
+      const act = e.target.closest('[data-act]'); if (act) return D.act(key, act.dataset.act);
+      const tx = e.target.closest('[data-tx]'); if (tx) openDetail(tx.dataset.tx);
     });
+
+    // swipe the big card left / right to move through the deck
+    let drag = null;
+    slot.addEventListener('pointerdown', e => {
+      if (busy || keys.length < 2) return;
+      drag = { x: e.clientX, y: e.clientY, t: performance.now(), dx: 0, on: false, id: e.pointerId };
+    });
+    slot.addEventListener('pointermove', e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.on) {
+        if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy)) { if (Math.abs(dy) > 12) drag = null; return; }
+        drag.on = true; try { slot.setPointerCapture(e.pointerId); } catch (err) { /* old browsers */ }
+      }
+      const edge = (dx > 0 && idx === 0) || (dx < 0 && idx === keys.length - 1);
+      drag.dx = edge ? dx * 0.3 : dx;
+      const c = slot.lastElementChild;
+      c.style.transform = `translateX(${drag.dx}px) rotate(${drag.dx / 28}deg)`;
+    });
+    const release = e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const d = drag; drag = null;
+      if (!d.on) return;
+      const c = slot.lastElementChild;
+      const fast = Math.abs(d.dx) / Math.max(performance.now() - d.t, 1) > 0.5;
+      if ((Math.abs(d.dx) > 70 || (fast && Math.abs(d.dx) > 24)) && step(idx + (d.dx < 0 ? 1 : -1))) return;
+      c.animate([{ transform: c.style.transform }, { transform: 'none' }], { duration: 320, easing: EASE });
+      c.style.transform = '';
+    };
+    slot.addEventListener('pointerup', release);
+    slot.addEventListener('pointercancel', release);
   }
-  function openAccount(name) {
-    const a = balances().find(x => x.name === name); if (!a) return;
-    const r = periodRange({ kind: 'month' });
-    const own = allTx().filter(t => t.account === name && !t.failed).sort(byRecent);
-    const fl = flowOf(own.filter(t => inRange(t, r)), a.currency);
-    const sh = openSheet(name, `
-      <div class="card-slot">${cardHtml(a, 'div')}</div>
-      ${swatchesHtml(finishOf(name))}
-      <div class="flow">
-        <div><span class="k">Masuk bulan ini</span><b class="num in">${money(fl.inn, a.currency)}</b></div>
-        <div><span class="k">Keluar bulan ini</span><b class="num">${money(fl.out, a.currency)}</b></div>
-      </div>
-      <div class="field-label">Transaksi terakhir</div>
-      ${own.length ? `<div class="box">${own.slice(0, 8).map(txRow).join('')}</div>` : `<p class="small muted">Belum ada transaksi di rekening ini.</p>`}`,
-      `<div class="two"><button class="btn" id="aHist">Lihat riwayat</button><button class="btn primary" id="aAdd">Catat di ${esc(name)}</button></div>`);
-    bindSwatches(sh, name, () => cardHtml(a, 'div'));
-    sh.addEventListener('click', e => { const tx = e.target.closest('[data-tx]'); if (tx) openDetail(tx.dataset.tx); });
-    $('#aHist', sh).onclick = () => { Object.assign(S.hist, { acc: name, cat: '', type: 'all', q: '', limit: 60 }); closeSheet(); setTimeout(() => go('history'), 340); };
-    $('#aAdd', sh).onclick = () => { closeSheet(); setTimeout(() => openForm(null, { account: name }), 340); };
-  }
-  function openGoal(category) {
-    const goals = goalsData();
-    const g = goals.find(x => x.category === category); if (!g) return;
-    const r = periodRange({ kind: 'month' });
-    const month = g.txs.filter(t => inRange(t, r)).reduce((s, t) => s + conv(t, 'IDR'), 0);
-    const kv = (k, v) => `<div class="kv"><span>${k}</span><span class="num">${v}</span></div>`;
-    const list = g.txs.slice().sort(byRecent);
-    const left = g.target ? g.target - g.saved : null;
-    const sh = openSheet(g.name, `
-      <div class="card-slot">${goalCardHtml(g, 'div')}</div>
-      ${swatchesHtml(g.finish)}
-      <div class="flow">
-        <div><span class="k">Ditabung bulan ini</span><b class="num ${month > 0 ? 'in' : ''}">${money(month, 'IDR', { sign: true })}</b></div>
-        <div><span class="k">${left == null ? 'Target' : left > 0 ? 'Kurang lagi' : 'Lebih dari target'}</span><b class="num">${left == null ? 'Belum diatur' : money(Math.abs(left), 'IDR')}</b></div>
-      </div>
-      <div style="margin-top:10px">
-        ${g.target ? kv('Target', money(g.target, 'IDR')) : ''}
-        ${g.before ? kv('Sudah ada sebelumnya', money(g.before, 'IDR')) : ''}
-        ${kv('Kategori di sheet', esc(g.category))}
-      </div>
-      ${g.target ? '' : '<p class="small muted" style="margin:12px 2px 0">Isi <b>Target</b> untuk tabungan ini di tab Setup, lalu muat ulang data supaya progresnya terlihat.</p>'}
-      <div class="field-label">Riwayat tabungan</div>
-      ${list.length ? `<div class="box">${list.slice(0, 10).map(t => txRow(t, 'goal')).join('')}</div>` : '<p class="small muted">Belum ada transaksi untuk tabungan ini.</p>'}`,
-      `<div class="two"><button class="btn" id="gOut">Ambil</button><button class="btn primary" id="gIn">Tambah tabungan</button></div>`);
-    bindSwatches(sh, goalKey(g), () => goalCardHtml(goalsData().find(x => x.category === category), 'div'));
-    sh.addEventListener('click', e => { const tx = e.target.closest('[data-tx]'); if (tx) openDetail(tx.dataset.tx); });
-    const open = withdraw => { closeSheet(); setTimeout(() => openForm(null, { kind: 'savings', category: g.category, withdraw }), 340); };
-    $('#gIn', sh).onclick = () => open(false);
-    $('#gOut', sh).onclick = () => open(true);
-  }
+  const openAccount = (name, el) => openDeck('acc', name, el);
+  const openGoal = (category, el) => openDeck('goal', category, el);
   function recentHtml() {
     const list = allTx().sort(byRecent).slice(0, 5);
     if (!list.length) return `<div class="box">${emptyHtml('Belum ada transaksi', 'Transaksi yang kamu catat akan muncul di sini.', false)}</div>`;
@@ -1074,7 +1225,8 @@
   function closeSheet(fromPop) {
     if (!sheets.length) return;
     if (!DEMO && !fromPop && history.state && history.state.sheet) { history.back(); return; }
-    const { sh, scrim } = sheets.pop();
+    const top = sheets.pop(); const { sh, scrim } = top;
+    if (top.beforeClose) { try { top.beforeClose(); } catch (e) { /* animation only */ } }
     sh.classList.remove('show'); scrim.classList.remove('show');
     setTimeout(() => { sh.remove(); scrim.remove(); }, 320);
   }
@@ -1166,7 +1318,7 @@
       ${kv('Tanggal', t.date ? esc(dayLabel(t.date)) : 'Tanpa tanggal')}
       ${kv('Kategori', esc(t.category || '—'))}
       ${kv('Jenis', esc((TYPE[t.type] || TYPE.other).label))}
-      ${kv('Rekening', esc(t.account || '—'))}
+      ${kv('Rekening', esc(t.account || (t.type === 'savings' ? 'Tanpa bank' : '—')))}
       ${kv('Catatan', esc(t.description))}
       ${!t.pending ? kv('Baris di sheet', 'Transactions, baris ' + t.row) : ''}`;
     let foot;
@@ -1222,7 +1374,7 @@
     F = {
       edit: edit || null, kind, accFixed: !!edit || !!preset.account,
       amount: edit ? fmtAmountStr(Math.abs(edit.amount), edit.cur) : '',
-      cur: edit ? edit.cur : a ? a.currency : S.prefs.cur, curManual: !!edit,
+      cur: edit ? edit.cur : a ? a.currency : kind === 'savings' ? 'IDR' : S.prefs.cur, curManual: !!edit,
       account: acc, category: edit ? edit.category : preset.category || '', date: edit ? edit.date || todayIso() : todayIso(), note: edit ? edit.description || '' : '',
       withdraw: edit ? edit.type === 'savings' && edit.amount < 0 : !!preset.withdraw,
       from: (preset.account && accByName(preset.account) ? preset.account : '') || S.prefs.lastAcc.tfrom || (accs().find(x => x.currency === 'AUD') || accs()[0] || {}).name || '',
@@ -1238,8 +1390,14 @@
     const inp = $('#amt', sh); if (inp) inp.focus({ preventScroll: true });
   }
   // last account used for this kind on this phone, else the one used most in recent rows of that kind
+  // savings may stand alone (no bank) once the sheet's Code.gs is 1.2.0 or newer
+  function standaloneOk() {
+    const v = String((S.meta && S.meta.version) || '0').split('.').map(Number);
+    return DEMO || v[0] > 1 || (v[0] === 1 && (v[1] || 0) >= 2);
+  }
   function defaultAccount(kind) {
     const last = S.prefs.lastAcc[kind];
+    if (kind === 'savings' && standaloneOk() && (last === undefined || last === '')) return '';
     if (last && accByName(last)) return last;
     const count = {};
     S.txs.filter(t => t.type === kind && accByName(t.account)).slice(-40).forEach(t => { count[t.account] = (count[t.account] || 0) + 1; });
@@ -1289,6 +1447,15 @@
         <button class="chip" data-date="${y}" aria-pressed="${F.date === y}">Kemarin</button>
         <label class="chip date-chip" aria-pressed="${other}">${other ? esc(fShortY.format(parseIso(F.date))) : 'Pilih tanggal'}<input type="date" id="dateIn" value="${F.date}" max="2100-12-31" aria-label="Pilih tanggal"></label></div>`;
     };
+    // savings: the card stands on its own; a bank is only picked when money really moves
+    const savingsAccHtml = () => {
+      const a = accByName(F.account);
+      const hint = !a ? 'Hanya tercatat di kartu tabungan. Saldo bank tidak berubah.'
+        : F.withdraw ? `Uang kembali ke ${esc(a.name)}, saldonya bertambah.` : `Diambil dari ${esc(a.name)}, saldonya berkurang.`;
+      return `<div class="field-label">${F.withdraw ? 'Uang masuk ke' : 'Uang diambil dari'}</div>
+        <div class="scroller"><button class="acc-chip" data-acc="" aria-pressed="${!a}">🐷 Tanpa bank</button>${accChips(F.account, 'acc')}</div>
+        <p class="small muted acc-hint" id="accHint">${hint}</p>`;
+    };
     let html = seg;
     if (F.kind === 'transfer') {
       const fa = accByName(F.from), ta = accByName(F.to);
@@ -1307,15 +1474,20 @@
         <input class="input" id="noteIn" maxlength="200" placeholder="Contoh: kirim uang ke rumah" value="${esc(F.note)}" autocomplete="off">`;
     } else {
       const list = catsOfKind(F.kind);
+      // savings: pick the savings card first, then where the money comes from (or no bank at all)
+      const savingsFirst = F.kind === 'savings' && standaloneOk();
+      const accRow = savingsFirst ? savingsAccHtml()
+        : accs().length ? `<div class="field-label">Rekening</div><div class="scroller">${accChips(F.account, 'acc')}</div>` : '';
       html += `
         <div class="amount-field"><button class="cur-btn" id="curBtn" aria-label="Ganti mata uang">${CUR_SYM[F.cur]}</button>
           <input id="amt" inputmode="${F.cur === 'AUD' ? 'decimal' : 'numeric'}" placeholder="0" value="${esc(F.amount)}" autocomplete="off" aria-label="Nominal"></div>
         <div class="amount-hint num" id="amtHint"></div>
-        ${accs().length ? `<div class="field-label">Rekening</div><div class="scroller">${accChips(F.account, 'acc')}</div>` : ''}
-        <div class="field-label">Kategori</div>
+        ${savingsFirst ? '' : accRow}
+        <div class="field-label">${F.kind === 'savings' ? 'Kartu tabungan' : 'Kategori'}</div>
         ${list.length ? `<div class="cat-grid">${list.map(c => `<button class="cat" data-cat="${esc(c.name)}" aria-pressed="${c.name === F.category}"><span class="e">${esc(c.icon || '•')}</span>${esc(c.name)}</button>`).join('')}</div>`
           : '<p class="small muted">Belum ada kategori jenis ini di tab Setup.</p>'}
-        ${F.kind === 'savings' ? `<label class="switch">Ambil dari tabungan (uang kembali ke rekening)<input type="checkbox" id="wd" ${F.withdraw ? 'checked' : ''}></label>` : ''}
+        ${F.kind === 'savings' ? `<label class="switch">Ambil dari tabungan<input type="checkbox" id="wd" ${F.withdraw ? 'checked' : ''}></label>` : ''}
+        ${savingsFirst ? accRow : ''}
         <div class="field-label">Tanggal</div>${dateChips()}
         <div class="field-label">Catatan <span class="muted">opsional</span></div>
         <input class="input" id="noteIn" maxlength="200" placeholder="Contoh: makan siang di kampus" value="${esc(F.note)}" autocomplete="off">`;
@@ -1338,7 +1510,7 @@
         if (!F.edit && F.kind !== 'transfer' && !F.accFixed) {
           const prevCur = F.cur;
           F.account = defaultAccount(F.kind);
-          if (!F.curManual) { F.cur = (accByName(F.account) || {}).currency || F.cur; if (F.cur !== prevCur) F.amount = fmtAmountStr(parseAmount(F.amount, prevCur), F.cur); }
+          if (!F.curManual) { F.cur = (accByName(F.account) || {}).currency || (F.kind === 'savings' ? 'IDR' : F.cur); if (F.cur !== prevCur) F.amount = fmtAmountStr(parseAmount(F.amount, prevCur), F.cur); }
         }
         renderForm(); const a = $('#amt'); if (a && !a.value) a.focus({ preventScroll: true });
         return;
@@ -1346,7 +1518,7 @@
       const ac = e.target.closest('[data-acc]');
       if (ac) {
         F.account = ac.dataset.acc; F.accFixed = true;
-        if (!F.curManual) { const cur = accByName(F.account).currency; if (cur !== F.cur) { F.amount = fmtAmountStr(parseAmount(F.amount, F.cur), cur); F.cur = cur; } }
+        if (!F.curManual && accByName(F.account)) { const cur = accByName(F.account).currency; if (cur !== F.cur) { F.amount = fmtAmountStr(parseAmount(F.amount, F.cur), cur); F.cur = cur; } }
         renderForm(); return;
       }
       const fr = e.target.closest('[data-from]'); if (fr) { F.from = fr.dataset.from; if (F.from === F.to) F.to = (accs().find(x => x.name !== F.from) || {}).name; F.inManual = false; recalcIn(); renderForm(); return; }
@@ -1367,7 +1539,7 @@
     if (tIn) bindAmount(tIn, () => (accByName(F.to) || {}).currency || 'IDR', v => { F.in = v; F.inManual = true; });
     const dIn = $('#dateIn'); if (dIn) dIn.onchange = () => { if (dIn.value) { F.date = dIn.value; renderForm(); } };
     const note = $('#noteIn'); if (note) note.oninput = () => { F.note = note.value; };
-    const wd = $('#wd'); if (wd) wd.onchange = () => { F.withdraw = wd.checked; };
+    const wd = $('#wd'); if (wd) wd.onchange = () => { F.withdraw = wd.checked; if (F.kind === 'savings' && standaloneOk()) renderForm(); };
   }
   function updateHint() {
     const h = $('#amtHint'); if (!h) return;
@@ -1399,7 +1571,8 @@
     }
     const v = parseAmount(F.amount, F.cur);
     if (!(v > 0)) return fail(F.amount ? 'Nominal harus lebih dari 0.' : 'Isi nominal dulu.', $('#amt'));
-    if (accs().length && !accByName(F.account)) return fail('Pilih rekening.');
+    const noBank = F.kind === 'savings' && F.account === '' && standaloneOk();
+    if (accs().length && !noBank && !accByName(F.account)) return fail('Pilih rekening.');
     if (!F.category) return fail('Pilih kategori.', $('.cat-grid'));
     const tx = { date: F.date, category: F.category, amount: F.kind === 'savings' && F.withdraw ? -v : v, currency: F.cur, account: F.account, description: F.note.trim() };
     if (F.edit) {
