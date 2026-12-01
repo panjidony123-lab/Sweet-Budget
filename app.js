@@ -4,7 +4,7 @@
    ========================================================================== */
 'use strict';
 (() => {
-  const VERSION = '1.0.0';
+  const VERSION = '1.2.0';
   const API_RE = /^https:\/\/script\.google\.com\/(a\/macros\/[^/]+|macros)\/s\/[\w-]+\/exec$/;
   const DEMO = /[?&#]demo\b/.test(location.search + location.hash) || document.documentElement.dataset.demo === '1';
   const NS = DEMO ? 'hsbdemo.' : 'hsb.';
@@ -57,7 +57,7 @@
   const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 
   /* ------------------------------------------------------------------ state */
-  const DEFAULT_PREFS = { cur: 'IDR', lockMin: 5, lastAcc: {}, pinLen: 0 };
+  const DEFAULT_PREFS = { cur: 'IDR', lockMin: 5, lastAcc: {}, pinLen: 0, cards: {} };
   const S = {
     cfg: store.get('cfg', null),
     meta: null, txs: [], cacheAt: 0,
@@ -66,7 +66,7 @@
     pin: null, locked: true,
     view: 'home',
     period: { kind: 'month' },
-    hist: { q: '', type: 'all', cat: '', from: '', to: '', limit: 60 },
+    hist: { q: '', type: 'all', cat: '', acc: '', from: '', to: '', limit: 60 },
     trend: 'daily',
     sync: 'idle', lastSync: 0, lastActive: Date.now(),
     installEvt: null, pairing: null, heroShown: null,
@@ -481,25 +481,29 @@
     if (!S.meta) { view.innerHTML = skeleton(); return; }
     ({ home: viewHome, charts: viewCharts, history: viewHistory, settings: viewSettings })[S.view](view);
   }
+  function greeting() {
+    const h = new Date().getHours();
+    return h < 11 ? 'Selamat pagi' : h < 15 ? 'Selamat siang' : h < 18 ? 'Selamat sore' : 'Selamat malam';
+  }
   function renderTopbar() {
     const tb = $('#topbar'); if (!tb) return;
     const withPeriod = S.view === 'home' || S.view === 'charts';
     const withCur = withPeriod;
     const p = S.period;
-    const chip = (k, label) => `<button class="chip" data-p="${k}" aria-pressed="${p.kind === k}">${label}</button>`;
-    let customLabel = 'Pilih tanggal';
-    if (p.kind === 'custom') customLabel = periodLabel(p, periodRange(p));
-    const title = { history: 'Riwayat', settings: 'Pengaturan' }[S.view];
+    const seg = (k, label) => `<button data-p="${k}" aria-pressed="${p.kind === k}">${label}</button>`;
+    const title = { home: greeting(), charts: 'Grafik', history: 'Riwayat', settings: 'Pengaturan' }[S.view];
+    const small = S.view === 'home' ? fDayLong.format(today()) : 'Sweet Budget';
     tb.innerHTML = `
       <div class="topbar-row">
-        <div class="brand"><span class="brand-mark">${HOUSE}</span>${title || 'Sweet Budget'}<span class="sync-dot ${S.sync === 'idle' ? '' : S.sync}" title="${SYNC_TEXT[S.sync]}"></span></div>
+        <span class="brand-mark">${HOUSE}</span>
+        <div class="brand-text"><span>${esc(small)}</span><b>${esc(title)}<span class="sync-dot ${S.sync === 'idle' ? '' : S.sync}" title="${SYNC_TEXT[S.sync]}"></span></b></div>
         <div class="spacer"></div>
         ${withCur ? `<div class="cur-toggle" role="group" aria-label="Tampilkan dalam">
           <button data-cur="IDR" aria-pressed="${S.prefs.cur === 'IDR'}">Rp</button><button data-cur="AUD" aria-pressed="${S.prefs.cur === 'AUD'}">A$</button></div>`
           : `<button class="icon-btn" id="refreshBtn" aria-label="Muat ulang data">${svg('refresh')}</button>`}
       </div>
-      ${withPeriod ? `<div class="chips" role="group" aria-label="Periode">
-        ${chip('today', 'Hari ini')}${chip('week', 'Minggu ini')}${chip('month', 'Bulan ini')}${chip('custom', esc(customLabel))}</div>` : ''}`;
+      ${withPeriod ? `<div class="period" role="group" aria-label="Periode">
+        ${seg('today', 'Hari ini')}${seg('week', 'Minggu ini')}${seg('month', 'Bulan ini')}${seg('custom', p.kind === 'custom' ? 'Kustom' : 'Pilih')}</div>` : ''}`;
     tb.onclick = e => {
       const c = e.target.closest('[data-cur]');
       if (c) { S.prefs.cur = c.dataset.cur; savePrefs(); renderMain(); return; }
@@ -509,9 +513,9 @@
     };
   }
   function skeleton() {
-    return `<div class="skel" style="height:196px;border-radius:28px;margin-top:6px"></div>
-      <div class="tiles"><div class="skel" style="height:96px"></div><div class="skel" style="height:96px"></div></div>
-      <div class="skel" style="height:60px;margin-top:26px"></div><div class="skel" style="height:60px;margin-top:8px"></div>`;
+    return `<div class="skel" style="height:208px;border-radius:28px;margin-top:8px"></div>
+      <div class="skel" style="height:22px;width:40%;margin-top:30px"></div>
+      <div class="skel" style="height:220px;margin-top:12px;border-radius:22px"></div>`;
   }
 
   /* ---------------------------------------------------------------- home */
@@ -524,28 +528,30 @@
     view.innerHTML = `
       ${warn}
       <section class="hero" aria-label="Ringkasan periode">
-        <div class="aurora"></div>
-        <div class="hero-glass">
-          <div class="hero-label"><span>Saldo bersih</span><span>${esc(periodLabel(S.period, r))}</span></div>
-          <div class="hero-amount num" id="heroAmt">${heroHtml(net, cur)}</div>
-          <div class="hero-stats">
-            <div class="hero-stat"><div class="k"><span class="dot" style="background:var(--in)"></span>Pemasukan</div><div class="v num">${money(tot.income, cur)}</div></div>
-            <div class="hero-stat"><div class="k"><span class="dot" style="background:var(--out)"></span>Pengeluaran</div><div class="v num">${money(tot.expense, cur)}</div></div>
-          </div>
-          ${tot.savings ? `<div class="hero-foot"><span>Ditabung ${money(tot.savings, cur)}</span><span>Sisa ${money(net - tot.savings, cur)}</span></div>` : ''}
+        <div class="hero-top"><span>Saldo bersih</span><span>${esc(periodLabel(S.period, r))}</span></div>
+        <div class="hero-amount num" id="heroAmt">${heroHtml(net, cur)}</div>
+        <div class="hero-split">
+          <div><div class="k"><i class="arr in">${ARROW_UP}</i>Pemasukan</div><div class="v num">${money(tot.income, cur)}</div></div>
+          <div><div class="k"><i class="arr out">${ARROW_DOWN}</i>Pengeluaran</div><div class="v num">${money(tot.expense, cur)}</div></div>
         </div>
+        ${tot.savings ? `<div class="hero-foot"><span>Ditabung <b class="num">${money(tot.savings, cur)}</b></span><span>Sisa <b class="num">${money(net - tot.savings, cur)}</b></span></div>` : ''}
       </section>
+      ${walletHtml(cur)}
+      ${goalsHtml()}
       ${insightsHtml(list, tot, r, cur)}
-      ${balancesHtml(cur)}
       <div class="section-title"><h2>Transaksi terbaru</h2><button class="link" data-go="history">Lihat semua</button></div>
       ${recentHtml()}`;
     animateHero(net, cur);
     view.onclick = e => {
       const g = e.target.closest('[data-go]'); if (g) return go(g.dataset.go);
       const tx = e.target.closest('[data-tx]'); if (tx) return openDetail(tx.dataset.tx);
+      const card = e.target.closest('[data-card]'); if (card) return openAccount(card.dataset.card);
+      const jar = e.target.closest('[data-goal]'); if (jar) return openGoal(jar.dataset.goal);
       if (e.target.closest('[data-add]')) openForm();
     };
   }
+  const ARROW_UP = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 10V2M2.5 5.5 6 2l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const ARROW_DOWN = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2.5 6.5 6 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   function heroHtml(v, cur) {
     const s = money(v, cur); const i = s.indexOf(CUR_SYM[cur]);
     return esc(s.slice(0, i)) + `<span class="cur">${CUR_SYM[cur]}</span>` + esc(s.slice(i + CUR_SYM[cur].length + 1));
@@ -567,7 +573,7 @@
   function insightsHtml(list, tot, r, cur) {
     const exp = list.filter(t => t.type === 'expense');
     if (!list.length) {
-      return `<div class="box" style="margin-top:12px">${emptyHtml('Belum ada transaksi di periode ini', 'Ketuk + untuk mencatat pemasukan atau pengeluaran pertamamu.', true)}</div>`;
+      return `<div class="box" style="margin-top:14px">${emptyHtml('Belum ada transaksi di periode ini', 'Ketuk + untuk mencatat pemasukan atau pengeluaran pertamamu.', true)}</div>`;
     }
     const byCat = groupSum(exp, t => t.category, cur);
     const top = byCat[0];
@@ -575,54 +581,179 @@
     const avg = tot.expense / Math.max(days, 1);
     const pr = prevRange(S.period, r);
     const prevExp = totals(allTx().filter(t => inRange(t, pr) && !t.failed), cur).expense;
-    let compare;
-    if (!prevExp && !tot.expense) compare = 'Belum ada pengeluaran di periode ini dan ' + pr.label + '.';
-    else if (!prevExp) compare = 'Belum ada pengeluaran ' + pr.label + ' untuk dibandingkan.';
-    else {
+    const li = (k, v, sub, extra) => `<div class="li"><span class="li-k">${k}</span><span class="li-v">${v}<small>${sub}</small></span>${extra || ''}</div>`;
+    let cmpV = '<b>—</b>', cmpS = 'Belum ada data ' + esc(pr.label);
+    if (prevExp) {
       const ch = (tot.expense - prevExp) / prevExp * 100;
       const dir = Math.abs(ch) < 1 ? 'same' : ch < 0 ? 'down' : 'up';
-      compare = dir === 'same' ? `Pengeluaranmu sama dengan ${pr.label} (${money(prevExp, cur)}).`
-        : `<span class="trend ${dir}">${dir === 'down' ? '↓' : '↑'} ${nfPct.format(Math.abs(ch))}%</span> ${dir === 'down' ? 'lebih hemat' : 'lebih boros'} dari ${pr.label} pada rentang hari yang sama (${money(prevExp, cur)}).`;
+      cmpV = dir === 'same' ? '<b>Sama</b>' : `<b class="trend ${dir}">${dir === 'down' ? 'Turun' : 'Naik'} ${nfPct.format(Math.abs(ch))}%</b>`;
+      cmpS = `${esc(pr.label)}: <span class="num">${money(prevExp, cur)}</span>`;
     }
     const biggest = exp.slice().sort((a, b) => conv(b, cur) - conv(a, cur))[0];
     let budget = '';
     if (S.period.kind === 'month') {
-      const b = cats().filter(c => c.type === 'expense' && c.budget > 0).reduce((s, c) => s + c.budget, 0);
+      const b = cats().filter(c => c.type === 'expense' && c.budget > 0).reduce((sum, c) => sum + c.budget, 0);
       if (b > 0) {
         const bCur = cur === 'AUD' ? b : b * S.meta.rate;
         const used = tot.expense / bCur * 100;
-        budget = `<div class="tile wide"><div class="badge-ico">🎯</div><div><div class="k">Anggaran bulan ini</div>
-          <div class="s" style="padding:2px 0 0;font-size:14px"><b class="num">${nfPct.format(used)}%</b> terpakai: ${money(tot.expense, cur)} dari ${money(bCur, cur)}</div></div></div>`;
+        const left = bCur - tot.expense;
+        budget = li('Anggaran', `<b class="num">${nfPct.format(used)}% terpakai</b>`,
+          `<span class="num">${left >= 0 ? 'sisa ' + money(left, cur) : 'lebih ' + money(-left, cur)}</span>`,
+          `<div class="li-bar ${used > 100 ? 'over' : ''}"><i style="width:${Math.min(used, 100).toFixed(1)}%"></i></div>`);
       }
     }
-    return `<div class="tiles">
-      <div class="tile"><div class="k">Kategori terbesar</div>
-        ${top ? `<div class="v">${esc((catByName(top.key) || {}).icon || '')} ${esc(top.key)}</div><div class="s num">${money(top.sum, cur)}, ${nfPct.format(top.sum / tot.expense * 100)}% dari pengeluaran</div>`
-          : '<div class="v">—</div><div class="s">Belum ada pengeluaran</div>'}</div>
-      <div class="tile"><div class="k">Rata-rata harian</div><div class="v num">${money(avg, cur)}</div><div class="s">Pengeluaran per hari, dari ${days} hari</div></div>
-      <div class="tile wide"><div class="badge-ico">📊</div><div><div class="k">Dibanding ${esc(pr.label)}</div><div class="s" style="padding:2px 0 0;font-size:14px">${compare}</div></div></div>
-      ${budget}
-      <div class="tile"><div class="k">Pengeluaran terbesar</div>
-        ${biggest ? `<div class="v num">${money(conv(biggest, cur), cur)}</div><div class="s">${esc(biggest.description || biggest.category)}, ${esc(fShort.format(parseIso(biggest.date)))}</div>` : '<div class="v">—</div><div class="s">Belum ada pengeluaran</div>'}</div>
-      <div class="tile"><div class="k">Jumlah transaksi</div><div class="v num">${tot.count}</div><div class="s">${exp.length} pengeluaran, ${tot.count - exp.length} pemasukan</div></div>
-    </div>`;
+    return `<div class="section-title"><h2>Sorotan</h2></div>
+      <div class="box">
+        ${li('Kategori terbesar', top ? `<b>${esc((catByName(top.key) || {}).icon || '')} ${esc(top.key)}</b>` : '<b>—</b>',
+          top ? `<span class="num">${money(top.sum, cur)}, ${nfPct.format(top.sum / tot.expense * 100)}%</span>` : 'Belum ada pengeluaran')}
+        ${li('Rata-rata per hari', `<b class="num">${money(avg, cur)}</b>`, `dari ${days} hari`)}
+        ${li('Dibanding ' + esc(pr.label), cmpV, cmpS)}
+        ${budget}
+        ${li('Pengeluaran terbesar', biggest ? `<b class="num">${money(conv(biggest, cur), cur)}</b>` : '<b>—</b>',
+          biggest ? `${esc(biggest.description || biggest.category)}, ${esc(fShort.format(parseIso(biggest.date)))}` : 'Belum ada pengeluaran')}
+        ${li('Jumlah transaksi', `<b class="num">${tot.count}</b>`, `${exp.length} keluar, ${tot.count - exp.length} masuk`)}
+      </div>`;
   }
   function groupSum(list, keyFn, cur) {
     const m = new Map();
     list.forEach(t => { const k = keyFn(t) || 'Tanpa kategori'; m.set(k, (m.get(k) || 0) + conv(t, cur)); });
     return Array.from(m, ([key, sum]) => ({ key, sum })).sort((a, b) => b.sum - a.sum);
   }
-  function balancesHtml(cur) {
+  /* ------------------------------------------------- account cards (wallet) */
+  // card finishes: colours live in styles.css (.f-<id>); dark-ink finishes need dark text
+  const FINISHES = [['samudra', 'Samudra'], ['langit', 'Langit'], ['onyx', 'Onyx'], ['emas', 'Emas'], ['senja', 'Senja'],
+    ['zamrud', 'Zamrud'], ['ametis', 'Ametis'], ['mawar', 'Mawar'], ['perak', 'Perak']];
+  const DARK_INK = ['emas', 'perak'];
+  const DEFAULT_FINISH = ['samudra', 'emas', 'onyx', 'senja', 'zamrud', 'ametis', 'mawar', 'langit', 'perak'];
+  function finishOf(name) {
+    const set = (S.prefs.cards || {})[name];
+    if (set && FINISHES.some(f => f[0] === set)) return set;
+    const i = Math.max(accs().findIndex(a => a.name === name), 0);
+    return DEFAULT_FINISH[i % DEFAULT_FINISH.length];
+  }
+  const CHIP = '<svg viewBox="0 0 40 30" aria-hidden="true"><path d="M0 10.5h12.5M0 19.5h12.5M27.5 10.5H40M27.5 19.5H40M12.5 0v30M27.5 0v30M12.5 15h15" fill="none" stroke="rgba(70,52,8,.38)" stroke-width="1.1"/></svg>';
+  const CONTACTLESS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 8.8a4.6 4.6 0 0 1 0 6.4M11.8 6.6a8 8 0 0 1 0 10.8M15.1 4.4a11.4 11.4 0 0 1 0 15.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+  const toCur = (v, from, to) => (from === to ? v : from === 'AUD' ? v * S.meta.rate : v / S.meta.rate);
+  function cardHtml(a, tag = 'button') {
+    const f = finishOf(a.name); const other = a.currency === 'AUD' ? 'IDR' : 'AUD';
+    const attrs = tag === 'button' ? ` data-card="${esc(a.name)}" aria-label="${esc(a.name)}, saldo ${esc(money(a.balance, a.currency))}"` : '';
+    return `<${tag} class="card f-${f} ${DARK_INK.includes(f) ? 'ink-dark' : ''}"${attrs}>
+      <span class="card-band"><b class="card-name">${esc(a.name)}</b><span class="card-peek num">${money(a.balance, a.currency)}</span></span>
+      <span class="card-mid"><span class="card-chip">${CHIP}</span><span class="card-nfc">${CONTACTLESS}</span></span>
+      <span class="card-foot">
+        <span class="card-bal"><small>Saldo</small><b class="num">${money(a.balance, a.currency)}</b><small class="num">≈ ${money(toCur(a.balance, a.currency, other), other)}</small></span>
+        <span class="card-cur">${a.currency}</span></span>
+    </${tag}>`;
+  }
+  function walletHtml(cur) {
     if (!accs().length) return '';
     const list = balances();
-    const total = list.reduce((s, a) => s + (a.currency === cur ? a.balance : a.currency === 'AUD' ? a.balance * S.meta.rate : a.balance / S.meta.rate), 0);
+    const total = list.reduce((s, a) => s + toCur(a.balance, a.currency, cur), 0);
     const since = S.meta.startDate ? 'Dihitung sejak ' + fShortY.format(parseIso(S.meta.startDate)) : 'Dihitung dari semua transaksi';
-    return `<div class="section-title"><h2>Saldo rekening</h2><span class="small muted num">Total ${money(total, cur)}</span></div>
-      <div class="box">${list.map(a => `
-        <div class="row"><div class="ico">${esc(a.icon || '🏦')}</div>
-          <div class="main"><div class="t">${esc(a.name)}</div><div class="st">${a.currency}</div></div>
-          <div class="amt num">${money(a.balance, a.currency)}</div></div>`).join('')}
-      </div><p class="small muted" style="margin:8px 4px 0">${since}. Saldo awal diatur di tab Setup.</p>`;
+    return `<div class="section-title"><h2>Kartu & rekening</h2><span class="section-aside num">${money(total, cur)}</span></div>
+      <div class="wallet" style="--n:${list.length}">${list.map(a => cardHtml(a)).join('')}</div>
+      <p class="foot-note">Ketuk kartu untuk detail dan ganti warna. ${since}.</p>`;
+  }
+
+  /* ------------------------------------------------------- savings goals */
+  const GOAL_COLORS = ['#7c5cff', '#d99a00', '#12a28a', '#e0569b', '#2a78d6', '#eb6834'];
+  function goalsData() {
+    const src = (S.meta.goals || []).map(g => ({ name: g.name, category: g.category || g.name, icon: g.icon, target: +g.target || 0, before: +g.before || 0 }));
+    // savings categories without a goal row still get a jar (also covers an older Code.gs that sends no goals)
+    cats().filter(c => c.type === 'savings').forEach(c => { if (!src.some(g => g.category === c.name)) src.push({ name: c.name, category: c.name, icon: c.icon, target: 0, before: 0 }); });
+    const txs = allTx().filter(t => !t.failed);
+    return src.map((g, i) => {
+      const own = txs.filter(t => t.category === g.category);
+      const saved = g.before + own.reduce((s, t) => s + conv(t, 'IDR'), 0);
+      const c = catByName(g.category);
+      return Object.assign(g, { icon: g.icon || (c && c.icon) || '🐷', saved, txs: own, color: GOAL_COLORS[i % GOAL_COLORS.length],
+        pct: g.target > 0 ? Math.max(saved, 0) / g.target : null });
+    });
+  }
+  function jarHtml(g, big) {
+    const p = g.pct == null ? 0 : Math.min(g.pct, 1);
+    const sub = g.pct == null ? (g.saved ? 'Target belum diatur' : 'Belum ada tabungan')
+      : g.pct >= 1 ? 'Target tercapai 🎉' : 'dari ' + money(g.target, 'IDR', { compact: true });
+    const tag = big ? 'div' : 'button';
+    return `<${tag} class="jar ${big ? 'big' : ''} ${g.pct == null ? 'no-target' : ''}" ${big ? '' : `data-goal="${esc(g.category)}"`} style="--c:${g.color};--p:${p.toFixed(4)}">
+      <span class="jar-fill" aria-hidden="true"><svg class="jar-wave" viewBox="0 0 240 12" preserveAspectRatio="none"><path d="M0 6Q15 0 30 6T60 6T90 6T120 6T150 6T180 6T210 6T240 6V12H0Z"/></svg></span>
+      <span class="jar-head"><span class="jar-ico">${esc(g.icon)}</span>${g.pct == null ? '' : `<b class="jar-pct num">${nfPct.format(Math.floor(g.pct * 100))}%</b>`}</span>
+      <span class="jar-name">${esc(g.name)}</span>
+      <b class="jar-amt num">${money(g.saved, 'IDR', { compact: !big && Math.abs(g.saved) >= 1e7 })}</b>
+      <span class="jar-sub num">${esc(sub)}</span>
+    </${tag}>`;
+  }
+  function goalsHtml() {
+    const goals = goalsData();
+    if (!goals.length) return '';
+    const total = goals.reduce((s, g) => s + g.saved, 0);
+    const noTarget = goals.some(g => g.pct == null);
+    return `<div class="section-title"><h2>Tabungan</h2><span class="section-aside num">${money(total, 'IDR')}</span></div>
+      <div class="jars">${goals.map(g => jarHtml(g)).join('')}</div>
+      ${noTarget ? '<p class="foot-note">Isi target di tab Setup supaya progres tabungannya terlihat.</p>' : ''}`;
+  }
+
+  /* ------------------------------------------------------- detail sheets */
+  function flowOf(list, cur) {
+    let inn = 0, out = 0;
+    list.forEach(t => { const sg = signOf(t); const v = Math.abs(toCur(t.amount, t.cur, cur)); if (sg > 0) inn += v; else if (sg < 0) out += v; });
+    return { inn, out };
+  }
+  function openAccount(name) {
+    const a = balances().find(x => x.name === name); if (!a) return;
+    const r = periodRange({ kind: 'month' });
+    const own = allTx().filter(t => t.account === name && !t.failed).sort(byRecent);
+    const fl = flowOf(own.filter(t => inRange(t, r)), a.currency);
+    const swatches = () => FINISHES.map(([id, label]) => `<button class="sw f-${id}" data-fin="${id}" aria-pressed="${finishOf(name) === id}" aria-label="${label}" title="${label}"></button>`).join('');
+    const sh = openSheet(name, `
+      <div class="card-slot">${cardHtml(a, 'div')}</div>
+      <div class="field-label">Warna kartu</div>
+      <div class="swatches" role="group" aria-label="Warna kartu">${swatches()}</div>
+      <div class="flow">
+        <div><span class="k">Masuk bulan ini</span><b class="num in">${money(fl.inn, a.currency)}</b></div>
+        <div><span class="k">Keluar bulan ini</span><b class="num">${money(fl.out, a.currency)}</b></div>
+      </div>
+      <div class="field-label">Transaksi terakhir</div>
+      ${own.length ? `<div class="box">${own.slice(0, 8).map(txRow).join('')}</div>` : `<p class="small muted">Belum ada transaksi di rekening ini.</p>`}`,
+      `<div class="two"><button class="btn" id="aHist">Lihat riwayat</button><button class="btn primary" id="aAdd">Catat transaksi</button></div>`);
+    sh.classList.add('acc-sheet');
+    sh.onclick = e => {
+      const sw = e.target.closest('[data-fin]');
+      if (sw) {
+        S.prefs.cards = Object.assign({}, S.prefs.cards, { [name]: sw.dataset.fin }); savePrefs();
+        $('.card-slot', sh).innerHTML = cardHtml(a, 'div');
+        $$('[data-fin]', sh).forEach(b => b.setAttribute('aria-pressed', b === sw));
+        renderMain();
+        return;
+      }
+      const tx = e.target.closest('[data-tx]'); if (tx) return openDetail(tx.dataset.tx);
+    };
+    $('#aHist', sh).onclick = () => { Object.assign(S.hist, { acc: name, cat: '', type: 'all', q: '', limit: 60 }); closeSheet(); setTimeout(() => go('history'), 340); };
+    $('#aAdd', sh).onclick = () => { closeSheet(); setTimeout(() => openForm(null, { account: name }), 340); };
+  }
+  function openGoal(category) {
+    const g = goalsData().find(x => x.category === category); if (!g) return;
+    const r = periodRange({ kind: 'month' });
+    const month = g.txs.filter(t => inRange(t, r)).reduce((s, t) => s + conv(t, 'IDR'), 0);
+    const kv = (k, v) => `<div class="kv"><span>${k}</span><span class="num">${v}</span></div>`;
+    const list = g.txs.slice().sort(byRecent);
+    const sh = openSheet(g.name, `
+      ${jarHtml(g, true)}
+      <div style="margin-top:14px">
+        ${kv('Terkumpul', money(g.saved, 'IDR'))}
+        ${g.target ? kv('Target', money(g.target, 'IDR')) + kv(g.saved >= g.target ? 'Lebih dari target' : 'Kurang lagi', money(Math.abs(g.target - g.saved), 'IDR')) : ''}
+        ${g.before ? kv('Sudah ada sebelumnya', money(g.before, 'IDR')) : ''}
+        ${kv('Ditabung bulan ini', money(month, 'IDR', { sign: true }))}
+        ${kv('Kategori di sheet', esc(g.category))}
+      </div>
+      ${g.target ? '' : '<p class="small muted" style="margin:12px 2px 0">Isi <b>Target</b> untuk tabungan ini di tab Setup, lalu muat ulang data supaya progresnya terlihat.</p>'}
+      <div class="field-label">Riwayat tabungan</div>
+      ${list.length ? `<div class="box">${list.slice(0, 10).map(t => txRow(t, 'goal')).join('')}</div>` : '<p class="small muted">Belum ada transaksi untuk tabungan ini.</p>'}`,
+      `<div class="two"><button class="btn" id="gOut">Ambil</button><button class="btn primary" id="gIn">Tambah tabungan</button></div>`);
+    sh.onclick = e => { const tx = e.target.closest('[data-tx]'); if (tx) openDetail(tx.dataset.tx); };
+    const open = withdraw => { closeSheet(); setTimeout(() => openForm(null, { kind: 'savings', category: g.category, withdraw }), 340); };
+    $('#gIn', sh).onclick = () => open(false);
+    $('#gOut', sh).onclick = () => open(true);
   }
   function recentHtml() {
     const list = allTx().sort(byRecent).slice(0, 5);
@@ -631,10 +762,10 @@
   }
   function emptyHtml(title, text, cta) {
     return `<div class="empty">
-      <svg viewBox="0 0 120 96" aria-hidden="true"><defs><linearGradient id="eg" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="#4f6bff"/><stop offset="1" stop-color="#9f5cf6"/></linearGradient></defs>
-        <ellipse cx="60" cy="86" rx="40" ry="6" fill="#eef0f8"/><path d="M26 44 60 16l34 28v38H26z" fill="#f5f6fb" stroke="#e7e9f2" stroke-width="2"/>
-        <path d="M20 46 60 13l40 33" fill="none" stroke="url(#eg)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-        <rect x="51" y="58" width="18" height="24" rx="3" fill="#fff" stroke="#e7e9f2" stroke-width="2"/><circle cx="88" cy="28" r="9" fill="#22d3c5" opacity=".25"/><circle cx="88" cy="28" r="4" fill="#22d3c5"/></svg>
+      <svg viewBox="0 0 120 96" aria-hidden="true">
+        <ellipse cx="60" cy="86" rx="40" ry="5" style="fill:var(--surface-2)"/><path d="M26 44 60 16l34 28v38H26z" style="fill:var(--bg);stroke:var(--line-strong)" stroke-width="1.5"/>
+        <path d="M20 46 60 13l40 33" fill="none" style="stroke:var(--ink)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="52" y="60" width="16" height="22" rx="3" style="fill:var(--surface);stroke:var(--line-strong)" stroke-width="1.5"/><circle cx="88" cy="28" r="4" style="fill:var(--accent)"/></svg>
       <h3>${esc(title)}</h3><p>${esc(text)}</p>${cta ? `<button class="btn primary" data-add>${svg('plus', '')}Tambah transaksi</button>` : ''}</div>`;
   }
 
@@ -645,12 +776,13 @@
     if (t.type === 'savings') return t.amount < 0 ? 1 : -1;
     return (TYPE[t.type] || TYPE.other).sign;
   }
-  function txRow(t) {
+  // mode 'goal': seen from the savings jar, so money put aside counts as +
+  function txRow(t, mode) {
     const c = catByName(t.category);
     const ico = (c && c.icon) || TYPE_ICON[t.type] || '•';
     const title = t.description || t.category || 'Tanpa kategori';
     const sub = t.description ? t.category : (TYPE[t.type] || TYPE.other).label;
-    const sg = signOf(t);
+    const sg = mode === 'goal' ? -signOf(t) : signOf(t);
     const amt = money(sg === 0 ? t.amount : sg * Math.abs(t.amount), t.cur, { sign: sg > 0 });
     const pill = t.failed ? '<span class="pill fail">Gagal</span>' : t.pending ? '<span class="pill wait">Menunggu</span>' : '';
     return `<button class="row" data-tx="${esc(txKey(t))}">
@@ -714,7 +846,7 @@
       }
     }
     $('#trendSub').textContent = sub;
-    barChart($('#trendChart'), { labels, tips, cur, series: [{ name: 'Pengeluaran', color: '#4f6bff', values: vals }] });
+    barChart($('#trendChart'), { labels, tips, cur, series: [{ name: 'Pengeluaran', color: 'var(--accent)', values: vals }] });
   }
   function drawIO(r, cur) {
     const ms = monthsBack(r.to < todayIso() ? r.to : todayIso(), 6);
@@ -722,7 +854,7 @@
     const inc = [], out = [];
     ms.forEach(m => { const tt = totals(all.filter(t => inRange(t, m)), cur); inc.push(tt.income); out.push(tt.expense); });
     barChart($('#ioChart'), { labels: ms.map(m => m.label), tips: ms.map(m => fMonth.format(parseIso(m.from))), cur,
-      series: [{ name: 'Pemasukan', color: '#1baf7a', values: inc }, { name: 'Pengeluaran', color: '#eb6834', values: out }] });
+      series: [{ name: 'Pemasukan', color: 'var(--in)', values: inc }, { name: 'Pengeluaran', color: 'var(--out)', values: out }] });
   }
   function niceMax(v) {
     if (v <= 0) return 1;
@@ -754,7 +886,7 @@
     for (let i = 0; i < n; i++) {
       const gx = pl + i * gw + (gw - inner) / 2;
       s += `<g data-i="${i}">`;
-      o.series.forEach((se, j) => { const d = barPath(gx + j * (bw + 2), se.values[i]); if (d) s += `<path d="${d}" fill="${se.color}"/>`; });
+      o.series.forEach((se, j) => { const d = barPath(gx + j * (bw + 2), se.values[i]); if (d) s += `<path d="${d}" style="fill:${se.color}"/>`; });
       s += `</g>`;
       if (i % every === 0 || i === n - 1 && n <= 12) s += `<text class="axis" x="${(pl + i * gw + gw / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle">${esc(o.labels[i])}</text>`;
       s += `<rect class="hit" data-hit="${i}" x="${(pl + i * gw).toFixed(1)}" y="${pt}" width="${gw.toFixed(1)}" height="${ph + pb}"/>`;
@@ -786,19 +918,19 @@
   const TYPE_FILTERS = [['all', 'Semua'], ['expense', 'Keluar'], ['income', 'Masuk'], ['savings', 'Nabung'], ['transfer', 'Transfer']];
   function viewHistory(view) {
     const h = S.hist;
-    const nf = (h.cat ? 1 : 0) + (h.from || h.to ? 1 : 0);
+    const nf = (h.cat ? 1 : 0) + (h.acc ? 1 : 0) + (h.from || h.to ? 1 : 0);
     view.innerHTML = `
       <div style="display:flex;gap:8px;align-items:center">
         <label class="search" style="flex:1">${svg('search')}<span class="sr">Cari</span><input id="hq" type="search" placeholder="Cari catatan, kategori, rekening" value="${esc(h.q)}" autocomplete="off"></label>
         <button class="icon-btn filter-btn" id="hf" aria-label="Filter" style="width:46px;height:46px;border-radius:14px">${svg('filter')}${nf ? `<span class="count">${nf}</span>` : ''}</button>
       </div>
       <div class="chips" role="group" aria-label="Jenis">${TYPE_FILTERS.map(([k, l]) => `<button class="chip soft" data-ht="${k}" aria-pressed="${h.type === k}">${l}</button>`).join('')}</div>
-      <div class="active-filters">${h.cat ? `<button data-clear="cat">${esc(h.cat)} ✕</button>` : ''}${h.from || h.to ? `<button data-clear="date">${esc(rangeText(h.from, h.to))} ✕</button>` : ''}</div>
+      <div class="active-filters">${h.acc ? `<button data-clear="acc">${esc(h.acc)} ✕</button>` : ''}${h.cat ? `<button data-clear="cat">${esc(h.cat)} ✕</button>` : ''}${h.from || h.to ? `<button data-clear="date">${esc(rangeText(h.from, h.to))} ✕</button>` : ''}</div>
       <div id="hlist"></div>`;
     $('#hq').oninput = e => { h.q = e.target.value; h.limit = 60; renderHistoryList(); };
     view.onclick = e => {
       const t = e.target.closest('[data-ht]'); if (t) { h.type = t.dataset.ht; h.limit = 60; return renderMain(); }
-      const c = e.target.closest('[data-clear]'); if (c) { if (c.dataset.clear === 'cat') h.cat = ''; else { h.from = ''; h.to = ''; } return renderMain(); }
+      const c = e.target.closest('[data-clear]'); if (c) { if (c.dataset.clear === 'cat') h.cat = ''; else if (c.dataset.clear === 'acc') h.acc = ''; else { h.from = ''; h.to = ''; } return renderMain(); }
       if (e.target.closest('#hf')) return openHistFilter();
       const tx = e.target.closest('[data-tx]'); if (tx) return openDetail(tx.dataset.tx);
       if (e.target.closest('#more')) { h.limit += 60; renderHistoryList(); }
@@ -815,6 +947,7 @@
     const list = allTx().filter(t => {
       if (h.type === 'transfer' ? !/^transfer/.test(t.type) : h.type !== 'all' && t.type !== h.type) return false;
       if (h.cat && t.category !== h.cat) return false;
+      if (h.acc && t.account !== h.acc) return false;
       if (h.from && (!t.date || t.date < h.from)) return false;
       if (h.to && (!t.date || t.date > h.to)) return false;
       if (q && ![t.description, t.category, t.account].some(x => String(x || '').toLowerCase().includes(q))) return false;
@@ -822,7 +955,7 @@
     }).sort(byRecent);
     const el = $('#hlist'); if (!el) return;
     if (!list.length) {
-      const filtered = q || h.cat || h.from || h.to || h.type !== 'all';
+      const filtered = q || h.cat || h.acc || h.from || h.to || h.type !== 'all';
       el.innerHTML = `<div class="box" style="margin-top:14px">${filtered ? emptyHtml('Tidak ada yang cocok', 'Coba kata kunci lain atau hapus filter.', false) : emptyHtml('Belum ada transaksi', 'Ketuk + untuk mencatat transaksi pertamamu.', true)}</div>`;
       return;
     }
@@ -842,18 +975,21 @@
   function openHistFilter() {
     const h = S.hist;
     const opts = cats().map(c => `<option ${c.name === h.cat ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+    const aopts = accs().map(a => `<option ${a.name === h.acc ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
     const sh = openSheet('Filter riwayat', `
+      ${accs().length ? `<div class="field-label">Rekening</div>
+      <select class="input" id="fa"><option value="">Semua rekening</option>${aopts}</select>` : ''}
       <div class="field-label">Kategori</div>
       <select class="input" id="fc"><option value="">Semua kategori</option>${opts}</select>
       <div class="field-label">Rentang tanggal</div>
       <div class="two"><input class="input" type="date" id="ff" value="${esc(h.from)}" aria-label="Dari"><input class="input" type="date" id="ft" value="${esc(h.to)}" aria-label="Sampai"></div>
       <div class="err-text" id="ferr"></div>`,
       `<div class="two"><button class="btn" id="freset">Reset</button><button class="btn primary" id="fapply">Terapkan</button></div>`);
-    $('#freset', sh).onclick = () => { Object.assign(h, { cat: '', from: '', to: '' }); closeSheet(); renderMain(); };
+    $('#freset', sh).onclick = () => { Object.assign(h, { cat: '', acc: '', from: '', to: '' }); closeSheet(); renderMain(); };
     $('#fapply', sh).onclick = () => {
       const f = $('#ff', sh).value, t = $('#ft', sh).value;
       if (f && t && f > t) { $('#ferr', sh).textContent = 'Tanggal awal harus sebelum tanggal akhir.'; return; }
-      Object.assign(h, { cat: $('#fc', sh).value, from: f, to: t, limit: 60 }); closeSheet(); renderMain();
+      Object.assign(h, { cat: $('#fc', sh).value, acc: $('#fa', sh) ? $('#fa', sh).value : '', from: f, to: t, limit: 60 }); closeSheet(); renderMain();
     };
   }
 
@@ -1060,17 +1196,17 @@
   const catsOfKind = k => cats().filter(c => (k === 'other' ? !['expense', 'income', 'savings'].includes(c.type) : c.type === k));
   let F = null;
 
-  function openForm(edit) {
+  function openForm(edit, preset = {}) {
     if (!S.meta) { toast('warn', 'Data belum dimuat. Coba lagi sebentar.'); return; }
-    const kind = edit ? kindOfType(edit.type) : 'expense';
-    const acc = edit ? edit.account : defaultAccount(kind);
+    const kind = edit ? kindOfType(edit.type) : preset.kind || 'expense';
+    const acc = edit ? edit.account : preset.account && accByName(preset.account) ? preset.account : defaultAccount(kind);
     const a = accByName(acc);
     F = {
       edit: edit || null, kind,
       amount: edit ? fmtAmountStr(Math.abs(edit.amount), edit.cur) : '',
       cur: edit ? edit.cur : a ? a.currency : S.prefs.cur, curManual: !!edit,
-      account: acc, category: edit ? edit.category : '', date: edit ? edit.date || todayIso() : todayIso(), note: edit ? edit.description || '' : '',
-      withdraw: !!(edit && edit.type === 'savings' && edit.amount < 0),
+      account: acc, category: edit ? edit.category : preset.category || '', date: edit ? edit.date || todayIso() : todayIso(), note: edit ? edit.description || '' : '',
+      withdraw: edit ? edit.type === 'savings' && edit.amount < 0 : !!preset.withdraw,
       from: S.prefs.lastAcc.tfrom || (accs().find(x => x.currency === 'AUD') || accs()[0] || {}).name || '',
       to: S.prefs.lastAcc.tto || (accs().find(x => x.currency === 'IDR') || accs()[1] || {}).name || '',
       out: '', in: '', inManual: false,
@@ -1335,6 +1471,8 @@
       ].map(([icon, name, type]) => ({ icon, name, type, rawType: type, budget: type === 'expense' ? { 'Rent & Housing': 1000, Groceries: 400, 'Eating Out': 150, Transport: 80 }[name] || null : null })),
       accounts: [['🏦', 'Bank Mandiri', 'IDR', 5000000], ['🏦', 'BCA', 'IDR', 12000000], ['🏦', 'BRI', 'IDR', 750000], ['🏦', 'CommBank', 'AUD', 1800], ['💳', 'Revolut', 'AUD', 1200]]
         .map(([icon, name, currency, start]) => ({ icon, name, currency, start })),
+      goals: [{ name: 'Dream Home', category: 'Dream Fund', icon: '🏡', target: 150000000, before: 20000000 },
+        { name: 'Gold Savings', category: 'Gold Savings', icon: '🥇', target: 30000000, before: 4500000 }],
     };
     let rows = null;
     function seed() {
@@ -1349,6 +1487,7 @@
         if (dom === 1) { add(d, 'Scholarship Allowance', 2500, 'AUD', 'CommBank', 'Living allowance'); add(d, 'Bills & Phone', 45, 'AUD', 'CommBank', 'Paket HP'); }
         if (dom === 3) { add(d, 'Transfer Out', 500, 'AUD', 'CommBank', 'Kirim ke BCA'); add(d, 'Transfer In', 6150000, 'IDR', 'BCA', 'Dari CommBank'); }
         if (dom === 5) { add(d, 'Family Support', 2000000, 'IDR', 'BCA', 'Kiriman untuk ibu'); add(d, 'Dream Fund', 3000000, 'IDR', 'BCA', 'Nabung rumah'); }
+        if (dom === 12) add(d, 'Gold Savings', 150, 'AUD', 'CommBank', 'Beli emas 1 gram');
         if (dow === 1) add(d, 'Rent & Housing', 235, 'AUD', 'CommBank', 'Sewa kamar mingguan');
         if (dow === 5) add(d, 'Part-time Wages', Math.round(260 + rnd() * 160), 'AUD', 'CommBank', 'Gaji shift');
         if (dow === 2 || dow === 6) add(d, 'Groceries', Math.round(35 + rnd() * 55) + 0.5, 'AUD', 'CommBank', pick(['Woolworths', 'Coles', 'Aldi', 'Asian grocer']));
