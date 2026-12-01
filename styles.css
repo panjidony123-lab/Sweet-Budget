@@ -505,33 +505,21 @@ select.input { appearance: none; -webkit-appearance: none; }
 .flow b { font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
 .flow b.in { color: var(--in); }
 
-/* ---------- savings jars ---------- */
-/* The level of colour inside the tile is how full the goal is. */
-.jars { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.jars .jar:only-child, .jars .jar:last-child:nth-child(odd) { grid-column: 1 / -1; }
-.jar {
-  --jar-a: .17;
-  position: relative; display: flex; flex-direction: column; align-items: flex-start; text-align: left;
-  min-height: 172px; padding: 14px 16px 15px; border-radius: var(--r-box); background: var(--surface); overflow: hidden; isolation: isolate;
-}
-.jar-fill { position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--p) * 100%); z-index: -1; background: var(--c); opacity: var(--jar-a);
-  transition: height .9s var(--ease); }
-.jar-wave { position: absolute; left: 0; bottom: calc(100% - 1px); width: 200%; height: 10px; fill: var(--c); animation: wave 7s linear infinite; }
-.jar.no-target .jar-fill { display: none; }
+/* ---------- savings cards ---------- */
+/* A lighter tide rises inside the card with progress toward the target. */
+.card-fill { position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--p, 0) * 100%); z-index: -1; pointer-events: none;
+  background: rgba(255, 255, 255, .16); transition: height .9s var(--ease); }
+.card-wave { position: absolute; left: 0; bottom: 100%; width: 200%; height: 9px; fill: rgba(255, 255, 255, .16); animation: wave 7s linear infinite; }
+.card.ink-dark .card-fill { background: rgba(255, 255, 255, .34); }
+.card.ink-dark .card-wave { fill: rgba(255, 255, 255, .34); }
+.card.no-target .card-fill { display: none; }
 @keyframes wave { to { transform: translateX(-50%); } }
-.jar-head { display: flex; align-items: center; justify-content: space-between; width: 100%; }
-.jar-ico { width: 36px; height: 36px; border-radius: 12px; background: var(--bg); display: grid; place-items: center; font-size: 19px; }
-.jar-pct { font-size: 14px; font-weight: 700; }
-.jar-name { margin-top: auto; font-size: 13.5px; color: var(--ink-2); font-weight: 500; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.jar-amt { font-size: 19px; font-weight: 700; letter-spacing: -.02em; margin-top: 2px; white-space: nowrap; }
-.jar-sub { font-size: 12.5px; color: var(--ink-3); margin-top: 1px; }
-.jar.big { min-height: 210px; padding: 18px 20px 20px; }
-.jar.big .jar-amt { font-size: 28px; letter-spacing: -.03em; }
-.jar.big .jar-pct { font-size: 18px; }
-.jar.big .jar-ico { width: 44px; height: 44px; font-size: 23px; border-radius: 14px; }
-button.jar:active { transform: scale(.985); }
+.card-emoji { display: inline-grid; place-items: center; width: 30px; height: 30px; margin-right: 10px; border-radius: 10px; font-size: 16px;
+  background: rgba(255, 255, 255, .2); vertical-align: middle; }
+.card.ink-dark .card-emoji { background: rgba(255, 255, 255, .45); }
+.card.goal .card-name { display: flex; align-items: center; }
+.card-pct { font-size: 26px; font-weight: 750; letter-spacing: -.03em; line-height: 1; padding-bottom: 2px; }
 @media (prefers-color-scheme: dark) {
-  .jar { --jar-a: .3; }
   .sw { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22); }
   .card { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12), inset 0 1px 0 rgba(255, 255, 255, .2),
     0 -10px 22px -12px rgba(0, 0, 0, .8), 0 22px 34px -24px rgba(0, 0, 0, .9); }
