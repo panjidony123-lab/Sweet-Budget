@@ -1,6 +1,6 @@
 /* Sweet Budget service worker: keeps the app shell available offline.
    Data requests to Google Apps Script are never cached. */
-const CACHE = 'sweet-budget-v1.2.3';
+const CACHE = 'sweet-budget-v1.2.4';
 const SHELL = [
   './', './index.html', './styles.css', './app.js', './manifest.webmanifest',
   './fonts/PlusJakartaSans.woff2',

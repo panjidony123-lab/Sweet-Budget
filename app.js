@@ -4,7 +4,7 @@
    ========================================================================== */
 'use strict';
 (() => {
-  const VERSION = '1.2.3';
+  const VERSION = '1.2.4';
   const API_RE = /^https:\/\/script\.google\.com\/(a\/macros\/[^/]+|macros)\/s\/[\w-]+\/exec$/;
   const DEMO = /[?&#]demo\b/.test(location.search + location.hash) || document.documentElement.dataset.demo === '1';
   const NS = DEMO ? 'hsbdemo.' : 'hsb.';
@@ -536,7 +536,7 @@
           <div><div class="k"><i class="arr in">${ARROW_UP}</i>Pemasukan</div><div class="v num">${money(tot.income, cur)}</div></div>
           <div><div class="k"><i class="arr out">${ARROW_DOWN}</i>Pengeluaran</div><div class="v num">${money(tot.expense, cur)}</div></div>
         </div>
-        ${tot.savings ? `<div class="hero-foot"><span>Ditabung <b class="num">${money(tot.savings, cur)}</b></span><span>Sisa <b class="num">${money(net - tot.savings, cur)}</b></span></div>` : ''}
+        ${tot.savings ? `<div class="hero-foot"><span>Masuk tabungan <b class="num">${money(tot.savings, cur)}</b></span>${standaloneOk() ? '' : `<span>Sisa <b class="num">${money(net - tot.savings, cur)}</b></span>`}</div>` : ''}
       </section>
       ${walletHtml(cur)}
       ${goalsHtml()}
@@ -549,6 +549,7 @@
       const tx = e.target.closest('[data-tx]'); if (tx) return openDetail(tx.dataset.tx);
       const card = e.target.closest('[data-card]'); if (card) return openAccount(card.dataset.card, card);
       const goal = e.target.closest('[data-goal]'); if (goal) return openGoal(goal.dataset.goal, goal);
+      if (e.target.closest('[data-detach]')) return detachSavings();
       if (e.target.closest('[data-add]')) openForm();
     };
   }
@@ -702,9 +703,32 @@
     if (!goals.length) return '';
     const total = goals.reduce((s, g) => s + g.saved, 0);
     const noTarget = goals.some(g => g.pct == null);
+    const linked = linkedSavings();
+    const banks = [...new Set(linked.map(t => t.account))].join(', ');
     return `<div class="section-title"><h2>Tabungan</h2><span class="section-aside num">${money(total, 'IDR')}</span></div>
       <div class="wallet">${goals.map(g => goalCardHtml(g)).join('')}</div>
-      <p class="foot-note">Warna di dalam kartu naik sesuai progres ke target.${noTarget ? ' Isi target di tab Setup supaya progresnya terlihat.' : ''}</p>`;
+      <p class="foot-note">Saldo tabungan terpisah dari kartu bank. Warna di dalam kartu naik sesuai progres ke target.${noTarget ? ' Isi target di tab Setup supaya progresnya terlihat.' : ''}</p>
+      ${linked.length && standaloneOk() ? `<div class="note-box action"><span>${linked.length} tabungan lama masih memotong saldo ${esc(banks)}.</span><button class="btn small" data-detach>Pisahkan</button></div>` : ''}
+      ${!standaloneOk() ? '<div class="note-box warn">Tabungan masih memotong saldo rekening. Pasang <b>Code.gs</b> versi 1.2.0 di spreadsheet supaya terpisah.</div>' : ''}`;
+  }
+
+  // savings recorded before 1.2.2 took money out of a bank card; these can be let go of the bank
+  const linkedSavings = () => S.txs.filter(t => t.type === 'savings' && t.account && t.row && !t.pending && !t.failed);
+  async function detachSavings() {
+    const list = linkedSavings(); if (!list.length) return;
+    const banks = [...new Set(list.map(t => t.account))].join(', ');
+    const ok = await confirmDialog('Pisahkan tabungan dari bank?',
+      `${list.length} transaksi tabungan akan dilepas dari ${banks}. Saldo ${banks} kembali seperti sebelum menabung, saldo kartu tabungan tetap sama.`, 'Pisahkan');
+    if (!ok) return;
+    let done = 0;
+    for (const t of list) {
+      // keep the currency explicit: with no account, a blank currency would read as AUD in the sheet
+      const tx = { date: t.date, category: t.category, amount: t.amount, currency: t.cur, account: '', description: t.description || '' };
+      const res = await mutate('update', { row: t.row, original: originalOf(t), tx });
+      if (!res) break;
+      done++;
+    }
+    if (done) toast('ok', done === list.length ? 'Tabungan sudah terpisah dari bank' : `${done} dari ${list.length} tabungan dipisahkan`);
   }
 
   /* ------------------------------------------------------- detail sheets */
@@ -1397,7 +1421,7 @@
   }
   function defaultAccount(kind) {
     const last = S.prefs.lastAcc[kind];
-    if (kind === 'savings' && standaloneOk() && (last === undefined || last === '')) return '';
+    if (kind === 'savings' && standaloneOk()) return '';
     if (last && accByName(last)) return last;
     const count = {};
     S.txs.filter(t => t.type === kind && accByName(t.account)).slice(-40).forEach(t => { count[t.account] = (count[t.account] || 0) + 1; });
@@ -1447,15 +1471,10 @@
         <button class="chip" data-date="${y}" aria-pressed="${F.date === y}">Kemarin</button>
         <label class="chip date-chip" aria-pressed="${other}">${other ? esc(fShortY.format(parseIso(F.date))) : 'Pilih tanggal'}<input type="date" id="dateIn" value="${F.date}" max="2100-12-31" aria-label="Pilih tanggal"></label></div>`;
     };
-    // savings: the card stands on its own; a bank is only picked when money really moves
-    const savingsAccHtml = () => {
-      const a = accByName(F.account);
-      const hint = !a ? 'Hanya tercatat di kartu tabungan. Saldo bank tidak berubah.'
-        : F.withdraw ? `Uang kembali ke ${esc(a.name)}, saldonya bertambah.` : `Diambil dari ${esc(a.name)}, saldonya berkurang.`;
-      return `<div class="field-label">${F.withdraw ? 'Uang masuk ke' : 'Uang diambil dari'}</div>
-        <div class="scroller"><button class="acc-chip" data-acc="" aria-pressed="${!a}">🐷 Tanpa bank</button>${accChips(F.account, 'acc')}</div>
-        <p class="small muted acc-hint" id="accHint">${hint}</p>`;
-    };
+    // savings are kept apart from the bank cards: only the savings card's balance moves
+    const savingsAccHtml = () => `<div class="note-box" id="accHint">🐷 ${F.withdraw ? 'Hanya mengurangi saldo kartu tabungan ini.' : 'Hanya menambah saldo kartu tabungan ini.'}
+      Saldo BRI dan rekening lain tidak berubah.</div>`;
+    const oldScriptHtml = () => `<div class="note-box warn">Tabungan masih memotong saldo rekening karena <b>Code.gs</b> di spreadsheet belum versi 1.2.0. Pasang Code.gs terbaru supaya tabungan terpisah dari bank.</div>`;
     let html = seg;
     if (F.kind === 'transfer') {
       const fa = accByName(F.from), ta = accByName(F.to);
@@ -1475,9 +1494,9 @@
     } else {
       const list = catsOfKind(F.kind);
       // savings: pick the savings card first, then where the money comes from (or no bank at all)
-      const savingsFirst = F.kind === 'savings' && standaloneOk();
-      const accRow = savingsFirst ? savingsAccHtml()
-        : accs().length ? `<div class="field-label">Rekening</div><div class="scroller">${accChips(F.account, 'acc')}</div>` : '';
+      const savingsFirst = F.kind === 'savings';
+      const accRow = savingsFirst && standaloneOk() ? savingsAccHtml()
+        : (savingsFirst ? oldScriptHtml() : '') + (accs().length ? `<div class="field-label">Rekening</div><div class="scroller">${accChips(F.account, 'acc')}</div>` : '');
       html += `
         <div class="amount-field"><button class="cur-btn" id="curBtn" aria-label="Ganti mata uang">${CUR_SYM[F.cur]}</button>
           <input id="amt" inputmode="${F.cur === 'AUD' ? 'decimal' : 'numeric'}" placeholder="0" value="${esc(F.amount)}" autocomplete="off" aria-label="Nominal"></div>
@@ -1571,10 +1590,10 @@
     }
     const v = parseAmount(F.amount, F.cur);
     if (!(v > 0)) return fail(F.amount ? 'Nominal harus lebih dari 0.' : 'Isi nominal dulu.', $('#amt'));
-    const noBank = F.kind === 'savings' && F.account === '' && standaloneOk();
+    const noBank = F.kind === 'savings' && standaloneOk();
     if (accs().length && !noBank && !accByName(F.account)) return fail('Pilih rekening.');
     if (!F.category) return fail('Pilih kategori.', $('.cat-grid'));
-    const tx = { date: F.date, category: F.category, amount: F.kind === 'savings' && F.withdraw ? -v : v, currency: F.cur, account: F.account, description: F.note.trim() };
+    const tx = { date: F.date, category: F.category, amount: F.kind === 'savings' && F.withdraw ? -v : v, currency: F.cur, account: noBank ? '' : F.account, description: F.note.trim() };
     if (F.edit) {
       const btn = $('#formSave'); btn.disabled = true; btn.innerHTML = '<span class="spin"></span>';
       const res = await mutate('update', { row: F.edit.row, original: originalOf(F.edit), tx });
